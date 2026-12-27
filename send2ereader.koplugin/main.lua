@@ -653,6 +653,12 @@ function Send2Ereader:openDownloadedItem(item)
     end)
 end
 
+-- The file manager doesn't notice new files by itself. There is none while a book is open.
+function Send2Ereader:reloadFileList()
+    local chooser = self.ui and self.ui.file_chooser
+    if chooser then chooser:refreshPath() end
+end
+
 function Send2Ereader:downloadCatalogItem(item)
     local session = self.session
     if not session or not item then return end
@@ -674,6 +680,7 @@ function Send2Ereader:downloadCatalogItem(item)
     end
 
     self.downloaded_ids[item.id] = destination
+    self:reloadFileList()
     DiagnosticLog.log("[download] item:complete",
         "file=" .. tostring(item.id) .. " destination=" .. tostring(destination))
     if self.session_browser then
@@ -729,6 +736,8 @@ function Send2Ereader:downloadReceived()
         .. " downloaded=" .. tostring(downloaded)
         .. " skipped=" .. tostring(skipped)
         .. " failures=" .. tostring(#failures))
+
+    if downloaded > 0 then self:reloadFileList() end
 
     local lines = {
         T(_("Downloaded %1 new file(s) to:"), downloaded),

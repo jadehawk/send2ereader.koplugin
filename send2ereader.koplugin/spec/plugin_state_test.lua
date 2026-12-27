@@ -216,6 +216,27 @@ instance:openDownloadedItem(catalog.items[1])
 assert(opened_path == downloaded_path)
 os.remove(downloaded_path)
 
+-- a download shows up in the file list behind the session screen
+local reloads = 0
+instance.ui.file_chooser = { refreshPath = function() reloads = reloads + 1 end }
+instance:setSession(session)
+fake_client.downloadFile = function(_, _, _, destination, filename) return destination .. "/" .. filename end
+instance:downloadCatalogItem(catalog.items[1])
+assert(reloads == 1, "one download reloads the file list")
+instance:downloadReceived()
+assert(reloads == 2, "download all reloads the file list once")
+instance:downloadReceived()
+assert(reloads == 2, "nothing new, nothing to reload")
+fake_client.downloadFile = function() return nil, "HTTP 500" end
+instance.downloaded_ids = {}
+instance:downloadCatalogItem(catalog.items[1])
+instance:downloadReceived()
+assert(reloads == 2, "a failed download reloads nothing")
+instance.ui.file_chooser = nil -- as when a book is open
+fake_client.downloadFile = function(_, _, _, destination, filename) return destination .. "/" .. filename end
+instance:downloadCatalogItem(catalog.items[1])
+assert(instance.downloaded_ids["file-1"])
+
 -- after the session is joined again, a file already in the folder is not downloaded a second time
 local folder = os.tmpname()
 os.remove(folder)
