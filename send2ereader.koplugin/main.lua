@@ -572,6 +572,23 @@ function Send2Ereader:updateCatalogSeen(items)
     return new_count
 end
 
+-- What was downloaded is only remembered while the session lasts in memory. A file in the download
+-- folder with the same name and size as one in the session was downloaded before.
+function Send2Ereader:markDownloaded(items)
+    local folder = self.destination:gsub("/+$", "")
+    for _, item in ipairs(items) do
+        local size = tonumber(item.sizeBytes)
+        if item.id and size and not self.downloaded_ids[item.id] then
+            local path = folder .. "/" .. Client.safeFilename(item.filename or item.title or "download")
+            local file = io.open(path, "rb")
+            if file then
+                if file:seek("end") == size then self.downloaded_ids[item.id] = path end
+                file:close()
+            end
+        end
+    end
+end
+
 function Send2Ereader:pollSessionCatalog(show_errors)
     local session = self.session
     if not session then return nil end
@@ -589,6 +606,7 @@ function Send2Ereader:pollSessionCatalog(show_errors)
 
     local items = catalog.items or {}
     self.catalog = catalog
+    self:markDownloaded(items)
     if catalog.expiresAt then
         session.expiresAt = catalog.expiresAt
     end

@@ -139,6 +139,7 @@ package.preload["send2ereader/client"] = function()
     end
     function Client.normalizeBaseUrl(value) return value end
     function Client.basename(value) return value end
+    function Client.safeFilename(value) return value end
     return Client
 end
 
@@ -214,5 +215,44 @@ instance.downloaded_ids["file-1"] = downloaded_path
 instance:openDownloadedItem(catalog.items[1])
 assert(opened_path == downloaded_path)
 os.remove(downloaded_path)
+
+-- after the session is joined again, a file already in the folder is not downloaded a second time
+local folder = os.tmpname()
+os.remove(folder)
+assert(os.execute("mkdir " .. folder) == 0)
+local function put(name, content)
+    local file = assert(io.open(folder .. "/" .. name, "wb"))
+    file:write(content)
+    file:close()
+end
+put("one.epub", "1234")
+put("two.pdf", "12")
+instance.destination = folder
+local fetched = {}
+fake_client.downloadFile = function(_, _, _, destination, filename)
+    table.insert(fetched, filename)
+    return destination .. "/" .. filename
+end
+fake_client.getCatalog = function()
+    return { items = {
+        { id = "file-1", filename = "one.epub", sizeBytes = 4 }, -- same name, same size
+        { id = "file-2", filename = "two.pdf", sizeBytes = 9 }, -- same name, another file
+        { id = "file-3", filename = "three.epub", sizeBytes = 4 }, -- not there
+    } }
+end
+instance:setSession(session)
+instance:downloadReceived()
+assert(table.concat(fetched, " ") == "two.pdf three.epub", "fetched: " .. table.concat(fetched, " "))
+assert(instance.downloaded_ids["file-1"] == folder .. "/one.epub")
+
+-- without a size from the server there is no way to tell, so it downloads
+fetched = {}
+fake_client.getCatalog = function() return { items = { { id = "file-4", filename = "one.epub" } } } end
+instance:setSession(session)
+instance:downloadReceived()
+assert(table.concat(fetched, " ") == "one.epub")
+os.remove(folder .. "/one.epub")
+os.remove(folder .. "/two.pdf")
+os.remove(folder)
 
 print("plugin_state_test.lua: ok")
