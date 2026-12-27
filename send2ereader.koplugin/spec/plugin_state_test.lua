@@ -276,4 +276,32 @@ os.remove(folder .. "/one.epub")
 os.remove(folder .. "/two.pdf")
 os.remove(folder)
 
+-- books waiting in the account are listed with the session's and download with the account's sign-in
+local used = {}
+fake_client.downloadFile = function(_, _, token, destination, filename)
+    table.insert(used, filename .. ":" .. token)
+    return destination .. "/" .. filename
+end
+fake_client.getCatalog = function() return { items = { { id = "file-9", filename = "session.epub" } } } end
+instance.destination = "/books"
+instance:setSession(session)
+instance.account_token = "account-token"
+instance.account_items = { { id = "acc-1", filename = "mine.epub", account = true }, { id = "file-9", filename = "also.epub", account = true } }
+instance:pollSessionCatalog(false)
+assert(#instance:shelfItems() == 2, "a book in both places is listed once")
+instance:downloadReceived()
+assert(table.concat(used, " ") == "session.epub:x mine.epub:account-token", table.concat(used, " "))
+
+-- without a session, the account alone is enough
+used = {}
+instance:setSession(nil)
+instance:downloadReceived()
+assert(table.concat(used, " ") == "mine.epub:account-token also.epub:account-token", table.concat(used, " "))
+used = {}
+instance:downloadCatalogItem({ id = "acc-2", filename = "other.epub", account = true })
+assert(used[1] == "other.epub:account-token")
+
+instance:clearAccount()
+assert(#instance:shelfItems() == 0 and not instance.signed_in)
+
 print("plugin_state_test.lua: ok")

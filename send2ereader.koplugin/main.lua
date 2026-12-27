@@ -16,6 +16,7 @@ local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local Client = require("send2ereader/client")
 local DiagnosticLog = require("diagnostic_log")
+local Account = require("send2ereader/account")
 local _ = require("gettext")
 local T = require("ffi/util").template
 local util = require("util")
@@ -268,6 +269,7 @@ function Send2Ereader:setSession(session)
     self.session = session
     self.catalog = { items = {} }
     self.downloaded_ids = {}
+    if self.account_items then self:markDownloaded(self.account_items) end
     self.catalog_seen_ids = {}
     self.cover_attempted_ids = {}
     if session then
@@ -375,6 +377,7 @@ function Send2Ereader:openDashboard()
         list_rows = self.browser_list_rows,
     }
     UIManager:show(self.session_browser)
+    self:watchAccount()
     if self.session then self:refreshSessionBrowser(false) end
 end
 
@@ -660,8 +663,7 @@ function Send2Ereader:reloadFileList()
 end
 
 function Send2Ereader:downloadCatalogItem(item)
-    local session = self.session
-    if not session or not item then return end
+    if not item or not self:tokenFor(item) then return end
     if self.downloaded_ids[item.id] then
         self:showMessage(T(_("Already downloaded: %1"), item.title or item.filename or _("Book")), 3)
         return
@@ -669,7 +671,7 @@ function Send2Ereader:downloadCatalogItem(item)
 
     local destination, err = self.client:downloadFile(
         item.downloadPath,
-        session.capability,
+        self:tokenFor(item),
         self.destination,
         item.filename or item.title or "download",
         item.sizeBytes
@@ -683,30 +685,28 @@ function Send2Ereader:downloadCatalogItem(item)
     self:reloadFileList()
     DiagnosticLog.log("[download] item:complete",
         "file=" .. tostring(item.id) .. " destination=" .. tostring(destination))
-    if self.session_browser then
-        self.session_browser:update(self.session, self.catalog)
-    end
+    self:redraw()
     self:showMessage(T(_("Downloaded %1"), item.title or item.filename or _("Book")), 3)
 end
 
 function Send2Ereader:downloadReceived()
     local session = self.session
-    if not session then
+    if not session and not self.account_token then
         self:showMessage(_("Start or join a session first."))
         return
     end
 
-    local catalog = self:pollSessionCatalog(true)
-    if not catalog then return end
+    if session and not self:pollSessionCatalog(true) then return end
 
-    local items = catalog.items or {}
+    local items = self:shelfItems()
     if #items == 0 then
-        self:showMessage(_("No books have been uploaded to this session yet."), 3)
+        self:showMessage(session and _("No books have been uploaded to this session yet.")
+            or _("No books are waiting in your account."), 3)
         return
     end
 
     DiagnosticLog.log("[download] batch:start",
-        "session=" .. tostring(session.sessionId) .. " item_count=" .. tostring(#items))
+        "session=" .. tostring(session and session.sessionId) .. " item_count=" .. tostring(#items))
 
     local downloaded = 0
     local skipped = 0
@@ -717,7 +717,7 @@ function Send2Ereader:downloadReceived()
         else
             local destination, download_err = self.client:downloadFile(
                 item.downloadPath,
-                session.capability,
+                self:tokenFor(item),
                 self.destination,
                 item.filename or item.title or "download",
                 item.sizeBytes
@@ -732,7 +732,7 @@ function Send2Ereader:downloadReceived()
     end
 
     DiagnosticLog.log("[download] batch:complete",
-        "session=" .. tostring(session.sessionId)
+        "session=" .. tostring(session and session.sessionId)
         .. " downloaded=" .. tostring(downloaded)
         .. " skipped=" .. tostring(skipped)
         .. " failures=" .. tostring(#failures))
@@ -754,10 +754,99 @@ function Send2Ereader:downloadReceived()
             table.insert(lines, failure)
         end
     end
-    if self.session_browser then
-        self.session_browser:update(self.session, self.catalog)
-    end
+    self:redraw()
     self:showMessage(table.concat(lines, "\n"))
+end
+
+function Send2Ereader:openAccount()
+    Account.open(self)
+end
+
+-- What the grid shows: the books of this transfer session, then those waiting in the account.
+function Send2Ereader:shelfItems()
+    local items, seen = {}, {}
+    for _, list in ipairs({ self.catalog and self.catalog.items or {}, self.account_items or {} }) do
+        for _, item in ipairs(list) do
+            if item.id and not seen[item.id] then
+                seen[item.id] = true
+                items[#items + 1] = item
+            end
+        end
+    end
+    return items
+end
+
+function Send2Ereader:tokenFor(item)
+    if item.account then return self.account_token end
+    return self.session and self.session.capability
+end
+
+function Send2Ereader:redraw()
+    if self.session_browser then self.session_browser:update(self.session or {}, self.catalog) end
+end
+
+function Send2Ereader:clearAccount()
+    self.account_items, self.account_token, self.signed_in, self.account_status = nil, nil, false, nil
+    self:redraw()
+end
+
+-- Asked in another process: the server can take many seconds and the screen must not wait.
+-- `quiet` is the periodic look: it redraws only when the books changed.
+function Send2Ereader:refreshAccount(quiet)
+    local username, password = Account.credentials(self)
+    if not username then return self:clearAccount() end
+    self.signed_in = true
+    if not quiet then
+        self.account_status = "loading"
+        self:redraw()
+    end
+    if Account.paused() then
+        self.account_status, self.account_code = "error", 429
+        if not quiet then self:redraw() end
+        return
+    end
+    if self.account_busy then return end
+    self.account_busy = true
+    local server = self.server_url
+    local kept = Account.token(server, username)
+    require("send2ereader/background")(function()
+        local result = Account.fetch(server, username, password, kept)
+        for _, item in ipairs(result.items or {}) do
+            local path = item.coverPath and self:coverCachePath(item)
+            if path and not self:coverPathForItem(item) then self.client:downloadAsset(item.coverPath, result.token, path) end
+        end
+        return result
+    end, function(result)
+        self.account_busy = false
+        local shown = self.account_status
+        if result and result.token then Account.remember(server, username, result.token) end
+        if not result or not result.items then
+            self.account_status, self.account_code = "error", result and result.status
+            if self.account_code == 429 then Account.pause() end
+            DiagnosticLog.log("[account] refresh:failed", "status=" .. tostring(self.account_code))
+            if shown ~= "error" then self:redraw() end
+            return
+        end
+        for _, item in ipairs(result.items) do item.account = true end
+        local before = self.account_items or {}
+        local changed = not self.account_items or #before ~= #result.items
+        for i, item in ipairs(result.items) do changed = changed or not before[i] or before[i].id ~= item.id end
+        self.account_items, self.account_token, self.account_status = result.items, result.token, nil
+        self:markDownloaded(self.account_items)
+        if changed or shown then self:redraw() end
+    end)
+end
+
+-- While the screen is open, look for new books in the account every 30 seconds.
+function Send2Ereader:watchAccount()
+    if self.account_watch then UIManager:unschedule(self.account_watch) end
+    self.account_watch = function()
+        if not self.session_browser then return end
+        -- only the very first look announces itself
+        self:refreshAccount(self.account_items ~= nil or self.account_status == "error")
+        UIManager:scheduleIn(30, self.account_watch)
+    end
+    UIManager:scheduleIn(0.5, self.account_watch)
 end
 
 function Send2Ereader:closeSession()

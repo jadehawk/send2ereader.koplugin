@@ -15,13 +15,15 @@ VERSION_RE = re.compile(
 )
 REQUIRED = {
     "_meta.lua", "main.lua", "diagnostic_log.lua",
+    "send2ereader/account.lua", "send2ereader/background.lua",
     "send2ereader/client.lua", "send2ereader/session_browser.lua",
     "send2ereader/settings_dialog.lua", "send2ereader/updater.lua",
+    "dependencies/icons/account-on.svg", "dependencies/icons/account.svg",
     "dependencies/icons/close.svg", "dependencies/icons/placeholder-cover.svg",
     "dependencies/icons/refresh.svg", "dependencies/icons/send2ereader-eink.png",
     "dependencies/icons/settings.svg", "dependencies/icons/view-grid.svg",
     "dependencies/icons/view-list.svg",
-    "spec/client_test.lua", "spec/diagnostic_log_test.lua",
+    "spec/account_test.lua", "spec/client_test.lua", "spec/diagnostic_log_test.lua",
     "spec/plugin_state_test.lua", "spec/settings_dialog_test.lua",
     "spec/updater_test.lua",
 }
