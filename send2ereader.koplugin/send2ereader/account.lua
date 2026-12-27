@@ -184,7 +184,7 @@ end
 -- The icon at the top: sign in, or see who is signed in.
 function Account.open(plugin)
     local username = Account.credentials(plugin)
-    if not username then return Account.type(plugin) end
+    if not username then return require("send2ereader/pairing").show(plugin) end
     local dialog
     dialog = ButtonDialog:new{
         title = T(_("Signed in as %1"), username),
