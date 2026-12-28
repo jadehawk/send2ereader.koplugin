@@ -23,6 +23,7 @@ local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 local _ = require("gettext")
+local T = require("ffi/util").template
 
 local Screen = Device.screen
 local source_path = debug.getinfo(1, "S").source:gsub("^@", "")
@@ -213,6 +214,7 @@ function SessionBrowser:init()
 end
 
 function SessionBrowser:items()
+    if self.plugin and self.plugin.shelfItems then return self.plugin:shelfItems() end
     return (self.catalog and self.catalog.items) or {}
 end
 
@@ -285,7 +287,7 @@ function SessionBrowser:headerWidget(width, height)
     local top_pad = Screen:scaleBySize(4)
     local row_h = math.max(1, height - top_pad - divider_h)
     local icon_w = row_h
-    local title_w = math.max(1, width - 4 * icon_w)
+    local title_w = math.max(1, width - 5 * icon_w)
     local title_pad = Screen:scaleBySize(8)
     local brand_icon_size = math.min(Screen:scaleBySize(28), math.max(1, row_h - Screen:scaleBySize(12)))
     local brand_gap = Screen:scaleBySize(6)
@@ -333,9 +335,16 @@ function SessionBrowser:headerWidget(width, height)
         },
     })
     table.insert(row, iconTap(REFRESH_ICON_PATH or "cre.render.reload", icon_w, row_h, function()
+        if self.plugin then self.plugin:refreshAccount() end
         if self.plugin and self.plugin.session then
             self.plugin:refreshSessionBrowser(true)
         end
+    end, icon_size))
+    -- filled when signed in
+    local account_icon = plugin_root and (plugin_root .. "/dependencies/icons/"
+        .. (self.plugin and self.plugin.signed_in and "account-on.svg" or "account.svg"))
+    table.insert(row, iconTap(account_icon, icon_w, row_h, function()
+        if self.plugin then self.plugin:openAccount() end
     end, icon_size))
     table.insert(row, iconTap(SETTINGS_ICON_PATH or "appbar.settings", icon_w, row_h, function()
         if self.plugin and self.plugin.showBrowserSettings then self.plugin:showBrowserSettings() end
@@ -518,16 +527,60 @@ function SessionBrowser:heroWidget(width, height)
     return self:activeHero(width, height)
 end
 
+-- What the account is doing.
+function SessionBrowser:accountNote()
+    local status = self.plugin and self.plugin.account_status
+    if status == "loading" then return _("Checking your account…") end
+    if status == "error" then
+        return self.plugin.account_code == 429 and _("Please wait a few minutes") or _("Account didn't answer")
+    end
+end
+
 function SessionBrowser:sectionHeaderWidget(width, height)
-    return LeftContainer:new{
-        dimen = Geom:new{ w = width, h = height },
-        TextWidget:new{
+    local has_session = self.session and self.session.sessionId
+    local button_w = (has_session or #self:items() == 0) and 0 or Screen:scaleBySize(110)
+    local note_text = #self:items() > 0 and self:accountNote() or nil
+    local note_w = note_text and Screen:scaleBySize(170) or 0
+    local title_w = width - button_w - note_w - Screen:scaleBySize(8)
+    local row = HorizontalGroup:new{
+        align = "center",
+        LeftContainer:new{ dimen = Geom:new{ w = title_w, h = height }, TextWidget:new{
             text = string.format(_("Ready on server (%d)"), #self:items()),
             face = Font:getFace("cfont", 16),
             bold = true,
-            max_width = math.max(1, width - Screen:scaleBySize(16)),
-        },
+            max_width = math.max(1, title_w),
+        } },
     }
+    if note_text then
+        table.insert(row, CenterContainer:new{ dimen = Geom:new{ w = note_w, h = height }, TextWidget:new{
+            text = note_text, face = Font:getFace("cfont", 13), max_width = note_w,
+        } })
+    end
+    if button_w > 0 then
+        table.insert(row, actionButton(_("Download All"), button_w, height - Screen:scaleBySize(4), function()
+            if self.plugin then self.plugin:downloadReceived() end
+        end, { font_size = 11 }))
+    end
+    return row
+end
+
+function SessionBrowser:emptyText()
+    if self.plugin and self.plugin.signed_in then
+        local status = self.plugin.account_status
+        if status == "loading" then return _("Looking for the books in your account…") end
+        if status == "error" then
+            local code = self.plugin.account_code
+            if code == 429 then
+                return _("The account server asked to wait, after too many attempts. Trying again in about 5 minutes.")
+            end
+            if code then return T(_("Could not read your account (error %1). Tap refresh to try again."), code) end
+            return _("Could not read your account: the server didn't answer. Tap refresh to try again.")
+        end
+        return _("No books in your account yet. What you upload shows up here.")
+    end
+    return self.session and self.session.sessionId
+        and _("No books are ready yet. Uploaded books will appear automatically.")
+        or _("Start or join a session to see books available for download.")
 end
 
 function SessionBrowser:gridWidget(width, height)
@@ -536,9 +589,7 @@ function SessionBrowser:gridWidget(width, height)
         return CenterContainer:new{
             dimen = Geom:new{ w = width, h = height },
             TextBoxWidget:new{
-                text = self.session and self.session.sessionId
-                    and _("No books are ready yet. Uploaded books will appear automatically.")
-                    or _("Start or join a session to see books available for download."),
+                text = self:emptyText(),
                 width = math.max(1, width - Screen:scaleBySize(40)),
                 alignment = "center",
                 face = Font:getFace("infofont", 16),
@@ -625,9 +676,7 @@ function SessionBrowser:listWidget(width, height)
         return CenterContainer:new{
             dimen = Geom:new{ w = width, h = height },
             TextBoxWidget:new{
-                text = self.session and self.session.sessionId
-                    and _("No books are ready yet. Uploaded books will appear automatically.")
-                    or _("Start or join a session to see books available for download."),
+                text = self:emptyText(),
                 width = math.max(1, width - Screen:scaleBySize(40)),
                 alignment = "center",
                 face = Font:getFace("infofont", 16),
