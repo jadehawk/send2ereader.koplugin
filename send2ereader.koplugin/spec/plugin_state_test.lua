@@ -139,6 +139,7 @@ package.preload["send2ereader/client"] = function()
     end
     function Client.normalizeBaseUrl(value) return value end
     function Client.basename(value) return value end
+    function Client.safeFilename(value) return value end
     return Client
 end
 
@@ -214,5 +215,93 @@ instance.downloaded_ids["file-1"] = downloaded_path
 instance:openDownloadedItem(catalog.items[1])
 assert(opened_path == downloaded_path)
 os.remove(downloaded_path)
+
+-- a download shows up in the file list behind the session screen
+local reloads = 0
+instance.ui.file_chooser = { refreshPath = function() reloads = reloads + 1 end }
+instance:setSession(session)
+fake_client.downloadFile = function(_, _, _, destination, filename) return destination .. "/" .. filename end
+instance:downloadCatalogItem(catalog.items[1])
+assert(reloads == 1, "one download reloads the file list")
+instance:downloadReceived()
+assert(reloads == 2, "download all reloads the file list once")
+instance:downloadReceived()
+assert(reloads == 2, "nothing new, nothing to reload")
+fake_client.downloadFile = function() return nil, "HTTP 500" end
+instance.downloaded_ids = {}
+instance:downloadCatalogItem(catalog.items[1])
+instance:downloadReceived()
+assert(reloads == 2, "a failed download reloads nothing")
+instance.ui.file_chooser = nil -- as when a book is open
+fake_client.downloadFile = function(_, _, _, destination, filename) return destination .. "/" .. filename end
+instance:downloadCatalogItem(catalog.items[1])
+assert(instance.downloaded_ids["file-1"])
+
+-- after the session is joined again, a file already in the folder is not downloaded a second time
+local folder = os.tmpname()
+os.remove(folder)
+assert(os.execute("mkdir " .. folder) == 0)
+local function put(name, content)
+    local file = assert(io.open(folder .. "/" .. name, "wb"))
+    file:write(content)
+    file:close()
+end
+put("one.epub", "1234")
+put("two.pdf", "12")
+instance.destination = folder
+local fetched = {}
+fake_client.downloadFile = function(_, _, _, destination, filename)
+    table.insert(fetched, filename)
+    return destination .. "/" .. filename
+end
+fake_client.getCatalog = function()
+    return { items = {
+        { id = "file-1", filename = "one.epub", sizeBytes = 4 }, -- same name, same size
+        { id = "file-2", filename = "two.pdf", sizeBytes = 9 }, -- same name, another file
+        { id = "file-3", filename = "three.epub", sizeBytes = 4 }, -- not there
+    } }
+end
+instance:setSession(session)
+instance:downloadReceived()
+assert(table.concat(fetched, " ") == "two.pdf three.epub", "fetched: " .. table.concat(fetched, " "))
+assert(instance.downloaded_ids["file-1"] == folder .. "/one.epub")
+
+-- without a size from the server there is no way to tell, so it downloads
+fetched = {}
+fake_client.getCatalog = function() return { items = { { id = "file-4", filename = "one.epub" } } } end
+instance:setSession(session)
+instance:downloadReceived()
+assert(table.concat(fetched, " ") == "one.epub")
+os.remove(folder .. "/one.epub")
+os.remove(folder .. "/two.pdf")
+os.remove(folder)
+
+-- books waiting in the account are listed with the session's and download with the account's sign-in
+local used = {}
+fake_client.downloadFile = function(_, _, token, destination, filename)
+    table.insert(used, filename .. ":" .. token)
+    return destination .. "/" .. filename
+end
+fake_client.getCatalog = function() return { items = { { id = "file-9", filename = "session.epub" } } } end
+instance.destination = "/books"
+instance:setSession(session)
+instance.account_token = "account-token"
+instance.account_items = { { id = "acc-1", filename = "mine.epub", account = true }, { id = "file-9", filename = "also.epub", account = true } }
+instance:pollSessionCatalog(false)
+assert(#instance:shelfItems() == 2, "a book in both places is listed once")
+instance:downloadReceived()
+assert(table.concat(used, " ") == "session.epub:x mine.epub:account-token", table.concat(used, " "))
+
+-- without a session, the account alone is enough
+used = {}
+instance:setSession(nil)
+instance:downloadReceived()
+assert(table.concat(used, " ") == "mine.epub:account-token also.epub:account-token", table.concat(used, " "))
+used = {}
+instance:downloadCatalogItem({ id = "acc-2", filename = "other.epub", account = true })
+assert(used[1] == "other.epub:account-token")
+
+instance:clearAccount()
+assert(#instance:shelfItems() == 0 and not instance.signed_in)
 
 print("plugin_state_test.lua: ok")
